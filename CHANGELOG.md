@@ -24,6 +24,7 @@ additional opinion-recency / single-hop / noise probes) so v8 numbers are over
 | v7.2 | 10/12 (83.3%) | fact_evolution 3/3, multi_hop 2/2, implicit_extraction 1/1, single_hop 1/1, preference 0/1, noise 0/1, isolation 1/1, budget 1/1, correction 1/1 |
 | v8   | 16/20 (80.0%) | passing: p1, p2, p3, p4, p5, p8, p9, p10, p11, p12, p13, p14, p16, p17, p18, p19; failing: p6 (style key variance), p7 (noise), p15 (historical), p20 (noise) |
 | v8.1 | 15/20 (75.0%) | fact_evolution 3/5, multi_hop 2/2, implicit_extraction 1/1, single_hop 3/3, preference 0/1, noise 0/2, isolation 1/1, budget 1/1, correction 1/1, aggregation 2/2, event_retrieval 1/1 |
+| v8.2 | TBD — re-run after two-path noise gate + historical-query bypass on cold-tier filter | over 20 probes |
 
 > **Reading this CHANGELOG honestly:** the overall pass rate stayed flat at 7/12
 > across v2-v7. That is not what the literature predicts — Mem0, AriGraph, etc.
@@ -462,6 +463,54 @@ layer at the assembly side, out of scope for v8.1). Estimated v8.1: 18-19/20
 **Threshold tuning notes:** `HARD_NOISE_RERANK_THRESHOLD = -3.0` and
 `HARD_NOISE_DENSE_THRESHOLD = 0.30` are picked conservatively. Production
 deployment should re-tune on a larger held-out set.
+
+---
+
+## v8.2 — gate fixes after v8.1 diagnostic
+
+**Trigger:** v8.1 actually regressed to 15/20 from v8's 16/20. Two distinct
+diagnoses from a careful inspection of the live service:
+
+1. **p15 historical query failed because the cold-query filter in
+   `assemble_context` was dropping the relevant tier even when retrieval had
+   correctly surfaced the superseded `employer:Stripe` row.** The filter
+   removes candidates with non-positive rerank scores. The Stripe snippet —
+   "The user previously worked at Stripe." — does match the query "where did
+   the user used to work?" but the cross-encoder doesn't always score it
+   strongly positive (the "previously" rewrite reduces literal-keyword
+   overlap with "used to"). Result: relevant tier empty, only identity tier
+   shown, Stripe absent.
+
+2. **p7 / p20 noise queries failed because the AND'd hard-noise gate didn't
+   fire when even a single identity memory had cosine > 0.30 with the query.**
+   "Favorite movie" against fx-user-1's facts has at least one weakly-matching
+   memory above the dense threshold, so the gate stayed silent and identity
+   tier still padded the response.
+
+**What changed (`src/assembly.py`):**
+
+1. **Two-path noise gate.** Replaces the single AND'd gate:
+   - **STRONG** path: `best_rerank < -8.0` triggers regardless of dense score.
+     Cross-encoder scores in the very-negative range are a stronger signal of
+     "no relevant memory" than dense cosine, so we trust them alone for
+     queries the model is confident about. Catches "favorite movie" /
+     "phone number" where the cross-encoder has clear opinions.
+   - **WEAK** path: `best_rerank < -3.0` AND `best_dense < 0.30`. Two-signal
+     agreement, same as before. Catches subtler off-topic cases where neither
+     signal is strongly negative on its own.
+
+2. **Historical-query carve-out.** Imports `_is_historical_query` from
+   `src/retrieval.py`. When the query has historical phrasing:
+   - Hard-noise gate is skipped entirely (historical queries with low rerank
+     should still surface their superseded memories).
+   - Cold-query relevant-tier filter is bypassed (so candidates with
+     non-positive rerank still make it through).
+   This mirrors retrieval's historical-aware behavior at the assembly layer
+   so the two are consistent.
+
+**Expected outcome:** p15 should now surface Stripe (relevant tier no longer
+filtered out for historical queries). p7 / p20 should now return empty
+(strong rerank-only path catches them). Estimated v8.2: 18-19/20 = 90-95%.
 
 ---
 

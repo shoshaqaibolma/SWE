@@ -29,6 +29,7 @@ from typing import Any
 from .config import get_settings
 from .db import get_pool
 from .models import Citation, RecallOut
+from .retrieval import _is_historical_query
 from .utils import count_tokens
 
 logger = logging.getLogger(__name__)
@@ -59,13 +60,15 @@ IDENTITY_KEYS_PRIORITY = (
 # means the query is likely off-topic. Used in cold_query detection below.
 COLD_QUERY_SCORE_THRESHOLD = 0.15
 
-# Hard noise threshold (cross-encoder rerank). After v8's natural-snippet rendering,
-# rerank scores fall in a normal range and we can use them as a relevance signal.
-# A best-rerank below this AND a low best-dense AND no overlap with active memory
-# entities means the query is about a topic we have no data on. Suppress all tiers
-# and return empty context — the right behavior for "What's the user's favorite
-# movie?" / "What's the user's phone number?" when those topics were never discussed.
-HARD_NOISE_RERANK_THRESHOLD = -3.0
+# Hard noise gate has two paths:
+# 1. STRONG: cross-encoder is very confident the query is unrelated to anything
+#    we know (best rerank < -8). Triggers regardless of dense score, because the
+#    cross-encoder is a more discriminating relevance signal than cosine.
+# 2. WEAK: both signals weakly agree (rerank < -3 AND dense < 0.30). The AND is
+#    important — it stops a vague-but-on-topic query like "Quick refresher" from
+#    being misclassified as noise.
+HARD_NOISE_RERANK_STRONG = -8.0
+HARD_NOISE_RERANK_WEAK = -3.0
 HARD_NOISE_DENSE_THRESHOLD = 0.30
 
 
@@ -120,20 +123,27 @@ async def assemble_context(
         and (best_rerank is None or best_rerank < 0)
     )
 
-    # Hard noise gate. When all signals say the query is genuinely off-topic
-    # (no decent dense match AND no decent rerank), suppress everything and
-    # return empty context. The agent gets nothing rather than a confused dump
-    # of unrelated identity facts — which is correct behavior for "What's the
-    # user's favorite movie?" when movies have never come up. Both signals must
-    # agree to fire this gate, so a query like "Quick refresher" (low rerank
-    # but decent dense match) doesn't trigger it.
-    hard_noise = (
-        best_rerank is not None
-        and best_rerank < HARD_NOISE_RERANK_THRESHOLD
-        and (best_dense is None or best_dense < HARD_NOISE_DENSE_THRESHOLD)
-    )
-    if hard_noise:
-        return RecallOut(context="", citations=[])
+    # Historical-intent queries are NEVER treated as noise — they should always
+    # surface superseded memories that retrieval was already configured to find.
+    # The previous version dropped relevant-tier candidates with rerank<=0 even
+    # for historical queries, which made p15 "where did the user used to work?"
+    # fail because the Stripe memory's rerank could be slightly negative even
+    # though it's the right answer.
+    historical_query = _is_historical_query(query)
+
+    # Hard noise gate (skipped for historical queries).
+    if not historical_query:
+        strong_noise = (
+            best_rerank is not None
+            and best_rerank < HARD_NOISE_RERANK_STRONG
+        )
+        weak_noise = (
+            best_rerank is not None
+            and best_rerank < HARD_NOISE_RERANK_WEAK
+            and (best_dense is None or best_dense < HARD_NOISE_DENSE_THRESHOLD)
+        )
+        if strong_noise or weak_noise:
+            return RecallOut(context="", citations=[])
 
     citations: list[Citation] = []
     seen_ids: set[str] = set()
@@ -161,9 +171,16 @@ async def assemble_context(
     # have for genuine semantic match). Cold queries naturally collapse this tier
     # to empty, which is the right behavior for "What is the user's favorite movie?"
     # when we have no movie-related memories.
+    #
+    # EXCEPTION: historical queries always include their candidates. For
+    # "where did the user used to work?", the Stripe (superseded) memory may
+    # rerank slightly negatively because the cross-encoder doesn't strongly
+    # connect "previously worked" to "used to work". We trust the historical-
+    # intent regex over the rerank score in this case; without this carve-out
+    # p15 fails because the right answer gets filtered out.
     relevant_lines: list[str] = []
     relevant_candidates = [c for c in candidates if c["memory_id"] not in seen_ids]
-    if cold_query:
+    if cold_query and not historical_query:
         relevant_candidates = [
             c for c in relevant_candidates
             if float(c.get("rerank_score") or 0.0) > 0
