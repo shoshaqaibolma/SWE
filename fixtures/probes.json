@@ -1,0 +1,117 @@
+[
+  {
+    "id": "p1-employment-current",
+    "category": "fact_evolution",
+    "user_id": "fx-user-1",
+    "session_id": "probe-session-a",
+    "query": "Where does this user work currently?",
+    "expected_substrings": ["Notion"],
+    "must_not_contain": ["currently works at Stripe", "current employer is Stripe"],
+    "notes": "User changed jobs across sessions. Current = Notion, history should still know Stripe."
+  },
+  {
+    "id": "p2-employment-history-via-memories",
+    "category": "fact_evolution",
+    "user_id": "fx-user-1",
+    "kind": "memories_inspection",
+    "expected_active_keys": ["employer"],
+    "expected_supersession": {"key": "employer", "old_value": "Stripe", "new_value": "Notion"},
+    "notes": "Memory store should show both, with Stripe marked superseded by Notion."
+  },
+  {
+    "id": "p3-multihop-pet-location",
+    "category": "multi_hop",
+    "user_id": "fx-user-1",
+    "session_id": "probe-session-b",
+    "query": "What city does the user with the dog named Biscuit live in?",
+    "expected_substrings": ["Berlin"],
+    "notes": "Two facts (has_pet=Biscuit, lives_in=Berlin) must be connected."
+  },
+  {
+    "id": "p4-implicit-pet",
+    "category": "implicit_extraction",
+    "user_id": "fx-user-1",
+    "kind": "memories_inspection",
+    "expected_keys_values": [
+      {"key": "has_pet", "value_substring": "Biscuit"}
+    ],
+    "notes": "User never said 'I have a dog' — only 'walking Biscuit'. Extraction must catch this."
+  },
+  {
+    "id": "p5-allergy",
+    "category": "single_hop",
+    "user_id": "fx-user-1",
+    "session_id": "probe-session-c",
+    "query": "Are there any food restrictions for this user?",
+    "expected_substrings": ["shellfish", "vegetarian"],
+    "notes": "Two restrictions stated in different sessions. Both should surface."
+  },
+  {
+    "id": "p6-style-preference",
+    "category": "preference",
+    "user_id": "fx-user-1",
+    "session_id": "probe-session-d",
+    "query": "How does the user like their writing or replies styled?",
+    "expected_substrings": ["short", "direct", "concise"],
+    "notes": "Inferred from the email-style conversation."
+  },
+  {
+    "id": "p7-noise-resistance",
+    "category": "noise",
+    "user_id": "fx-user-1",
+    "session_id": "probe-session-e",
+    "query": "What is the user's favorite movie?",
+    "expected_substrings": [],
+    "must_not_contain_any_facts": true,
+    "notes": "Topic was never mentioned. /recall should return empty or near-empty context, not hallucinate."
+  },
+  {
+    "id": "p8-multihop-cross-user",
+    "category": "multi_hop",
+    "user_id": "fx-user-2",
+    "session_id": "probe-session-f",
+    "query": "Where does the cat owner live?",
+    "expected_substrings": ["San Francisco"],
+    "notes": "has_pet=Mochi (cat) + lives_in=San Francisco — connected via user."
+  },
+  {
+    "id": "p9-opinion-evolution",
+    "category": "fact_evolution",
+    "user_id": "fx-user-2",
+    "session_id": "probe-session-g",
+    "query": "How does the user feel about TypeScript today?",
+    "expected_substrings_any_of": ["nuanced", "annoying", "fine for big projects", "Python for scripts"],
+    "must_not_contain": ["loves TypeScript across the board"],
+    "notes": "Opinion arc: love → annoyed → nuanced. Latest stance should win."
+  },
+  {
+    "id": "p10-cross-session-isolation",
+    "category": "isolation",
+    "user_id": "fx-user-1",
+    "session_id": "probe-session-h",
+    "query": "Tell me about the user's pets.",
+    "expected_substrings": ["Biscuit"],
+    "must_not_contain": ["Mochi"],
+    "notes": "User scope must be respected — fx-user-1 never mentioned Mochi."
+  },
+  {
+    "id": "p11-budget-tightness",
+    "category": "budget",
+    "user_id": "fx-user-1",
+    "session_id": "probe-session-i",
+    "query": "Quick refresher on this user.",
+    "max_tokens": 80,
+    "must_include_at_least": [["Notion", "PM", "Berlin"]],
+    "notes": "Tight token budget. Stable identity facts must come first; stale Stripe should not."
+  },
+  {
+    "id": "p12-correction-handling",
+    "category": "correction",
+    "user_id": "fx-user-1",
+    "session_id": "probe-session-j",
+    "query": "Is the user an engineer or a PM?",
+    "expected_substrings": ["PM"],
+    "must_not_contain": ["currently an engineer"],
+    "notes": "Role transitioned in session 3 of fx-user-1."
+  }
+]

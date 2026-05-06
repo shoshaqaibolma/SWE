@@ -1,0 +1,70 @@
+# Single `docker compose up` boots the entire service.
+# - `db`: Postgres 16 + pgvector. Persists via the `pgdata` named volume.
+# - `service`: the FastAPI app. Waits for db to be healthy before starting.
+#
+# To run:
+#   1. cp .env.example .env  (and put your OPENAI_API_KEY in .env)
+#   2. docker compose up -d
+#   3. curl http://localhost:8080/health
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-memory}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-memory}
+      POSTGRES_DB: ${POSTGRES_DB:-memory}
+    volumes:
+      # Named volume — survives `docker compose down`. Required by the challenge spec.
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-memory} -d ${POSTGRES_DB:-memory}"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    # Port not exposed to host by default — only the service container talks to it.
+    # Uncomment to inspect manually:
+    # ports:
+    #   - "5432:5432"
+
+  service:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      EXTRACTION_MODEL: ${EXTRACTION_MODEL:-gpt-4o-mini}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-1536}
+      MEMORY_AUTH_TOKEN: ${MEMORY_AUTH_TOKEN:-}
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-memory}
+      POSTGRES_USER: ${POSTGRES_USER:-memory}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-memory}
+      SERVICE_PORT: 8080
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      RECALL_CANDIDATE_K: ${RECALL_CANDIDATE_K:-50}
+      RECALL_FINAL_K: ${RECALL_FINAL_K:-10}
+      ENABLE_RERANKER: ${ENABLE_RERANKER:-true}
+      ENABLE_EXTRACTION: ${ENABLE_EXTRACTION:-true}
+      ENABLE_TYPED_GRAPH: ${ENABLE_TYPED_GRAPH:-true}
+      ENABLE_ASSOCIATIVE_EDGES: ${ENABLE_ASSOCIATIVE_EDGES:-true}
+      ENABLE_EPISODES: ${ENABLE_EPISODES:-true}
+      ENABLE_HYBRID_RETRIEVAL: ${ENABLE_HYBRID_RETRIEVAL:-true}
+      ENABLE_PRIORITY_ASSEMBLY: ${ENABLE_PRIORITY_ASSEMBLY:-true}
+    ports:
+      - "${SERVICE_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 20s
+
+volumes:
+  pgdata:
+    name: memory_service_pgdata

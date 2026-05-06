@@ -1,0 +1,53 @@
+[
+  {
+    "session_id": "fx-session-1",
+    "user_id": "fx-user-1",
+    "timestamp": "2025-03-15T10:30:00Z",
+    "messages": [
+      {"role": "user", "content": "Hey, I just moved to Berlin from NYC last month. I'm settling in but missing the bagels. I work at Stripe as an engineer."},
+      {"role": "assistant", "content": "Welcome to Berlin! Berlin has some great brunch spots though the bagel game is admittedly not New York. How is the new job at Stripe going?"},
+      {"role": "user", "content": "Pretty good. I'm walking my dog Biscuit a lot, the parks here are amazing. Also figured out I can't eat shellfish — found out the hard way at a work dinner last week."},
+      {"role": "assistant", "content": "Tiergarten and Volkspark Friedrichshain are great for dogs. Sorry to hear about the allergy — it's good you know now."}
+    ]
+  },
+  {
+    "session_id": "fx-session-2",
+    "user_id": "fx-user-1",
+    "timestamp": "2025-04-02T14:15:00Z",
+    "messages": [
+      {"role": "user", "content": "Quick question — I'm trying to keep things short and direct in my emails. Any tips for replying to long internal threads?"},
+      {"role": "assistant", "content": "Lead with the decision or ask, then context below. Quote-trim aggressively. Bullet sub-points if there are more than two."},
+      {"role": "user", "content": "Helpful. By the way, I'm vegetarian — that's separate from the shellfish thing, I just don't eat meat in general. Trying to find a good lunch spot near the office in Mitte."}
+    ]
+  },
+  {
+    "session_id": "fx-session-3",
+    "user_id": "fx-user-1",
+    "timestamp": "2025-04-28T09:00:00Z",
+    "messages": [
+      {"role": "user", "content": "Big news — I just started at Notion last week as a PM. Different role too, transitioned out of engineering. Excited about it."},
+      {"role": "assistant", "content": "Congratulations! That's a substantial change — engineer to PM, and a new company. How's the team?"},
+      {"role": "user", "content": "Team is solid. Still walking Biscuit every morning, that hasn't changed. Also preparing for a system design interview at a FAANG company on the side, just exploring options."}
+    ]
+  },
+  {
+    "session_id": "fx-session-4",
+    "user_id": "fx-user-2",
+    "timestamp": "2025-04-10T16:00:00Z",
+    "messages": [
+      {"role": "user", "content": "I love TypeScript. Switched our whole frontend over and it's been such a productivity win."},
+      {"role": "assistant", "content": "Static typing pays off most on team-scale codebases. What was the migration like?"},
+      {"role": "user", "content": "Painful for the first month, then smooth. Anyway, I live in San Francisco. My partner Elena and I just adopted a cat named Mochi."}
+    ]
+  },
+  {
+    "session_id": "fx-session-5",
+    "user_id": "fx-user-2",
+    "timestamp": "2025-05-20T11:30:00Z",
+    "messages": [
+      {"role": "user", "content": "Honestly TypeScript generics are getting really annoying lately. The error messages are unreadable."},
+      {"role": "assistant", "content": "The compiler errors definitely suffer once generics nest. Anything specific tripping you up?"},
+      {"role": "user", "content": "Conditional types mostly. I still think TS is fine for big projects but I'd reach for plain Python for one-off scripts now. Mochi is doing great by the way, very clingy."}
+    ]
+  }
+]
