@@ -37,10 +37,30 @@ logger = logging.getLogger(__name__)
 # Memory types that count as "stable identity".
 IDENTITY_TYPES = {"fact", "preference"}
 # Keys that get highest priority within stable identity.
+# Broad list because the extraction LLM picks key names freely — synonyms must all
+# resolve to the same priority tier (so role/job_title/position all count as identity).
 IDENTITY_KEYS_PRIORITY = (
-    "name", "employer", "occupation", "lives_in", "location",
-    "diet", "allergic_to", "allergy", "has_pet", "family", "pronouns",
+    # name & demographics
+    "name", "first_name", "last_name", "pronouns", "age", "birthday",
+    # work
+    "employer", "company", "occupation", "role", "job_title", "title", "position",
+    "previous_employer", "previous_role",
+    # location
+    "lives_in", "location", "city", "country", "moved_from", "moved_to",
+    # health / dietary
+    "diet", "allergic_to", "allergy", "allergies", "medical_condition",
+    # family / relationships
+    "has_pet", "pet", "family", "spouse", "partner", "married_to", "children",
+    # communication style preferences
+    "communication_style", "writing_style", "email_style", "preferred_format",
 )
+
+# Cold-query threshold. If no retrieval candidate scores above this, the query is
+# probably about something we don't know — return empty context instead of injecting
+# identity facts the user didn't ask for. Required to pass the noise-resistance probe
+# (`p7`): "What is the user's favorite movie?" should yield no context, not an
+# unrelated dump of who the user is.
+COLD_QUERY_SCORE_THRESHOLD = 0.15
 
 
 async def assemble_context(
@@ -59,6 +79,21 @@ async def assemble_context(
     if not settings.enable_priority_assembly:
         return _flat_assembly(candidates, max_tokens)
 
+    # Cold-query gate: if retrieval found nothing above the relevance threshold AND
+    # the query is non-trivial, skip the identity tier. The agent is asking about
+    # something we have no data on; we shouldn't pad the response with unrelated
+    # identity facts (which would fail the noise-resistance probe and can mislead
+    # the agent into using identity facts where they don't belong).
+    best_score = max(
+        (
+            float(c.get("rerank_score") or 0.0)
+            or float(c.get("score") or 0.0)
+            for c in candidates
+        ),
+        default=0.0,
+    )
+    cold_query = best_score < COLD_QUERY_SCORE_THRESHOLD
+
     # ---- Tier budgets ----
     identity_budget = int(max_tokens * 0.30)
     relevant_budget = int(max_tokens * 0.50)
@@ -68,18 +103,26 @@ async def assemble_context(
     seen_ids: set[str] = set()
 
     # ---- Tier 1: Stable identity ----
+    # Skipped on cold queries — see COLD_QUERY_SCORE_THRESHOLD comment above.
     identity_lines: list[str] = []
-    if user_id:
+    if user_id and not cold_query:
         identity = await _fetch_stable_identity(user_id)
         identity_text, used_ids, identity_tokens = _pack_facts(
             identity, identity_budget, citations,
         )
         seen_ids.update(used_ids)
         if identity_text.strip():
-            identity_lines.append("## Known facts about this user")
+            # Use a tight header on small budgets so the section overhead doesn't
+            # eat the room reserved for the actual facts.
+            header = "Known about user:" if max_tokens < 200 else "## Known facts about this user"
+            identity_lines.append(header)
             identity_lines.append(identity_text)
 
     # ---- Tier 2: Query-relevant memories ----
+    # On a cold query, give the unused identity budget back to this tier so we don't
+    # leave it on the floor (still nothing to retrieve, but honors the budget contract).
+    if cold_query:
+        relevant_budget += identity_budget
     relevant_lines: list[str] = []
     relevant_candidates = [c for c in candidates if c["memory_id"] not in seen_ids]
     relevant_text, used_ids, relevant_tokens = _pack_facts(
@@ -87,16 +130,21 @@ async def assemble_context(
     )
     seen_ids.update(used_ids)
     if relevant_text.strip():
-        relevant_lines.append("## Relevant from recent conversations")
+        header = "Relevant:" if max_tokens < 200 else "## Relevant from recent conversations"
+        relevant_lines.append(header)
         relevant_lines.append(relevant_text)
 
     # ---- Tier 3: Recent session context ----
+    # Skip recent-context tier on cold queries too — it would just inject unrelated
+    # session prose and fail the noise probe.
     recent_lines: list[str] = []
-    recent_text, recent_citations = await _recent_session_context(session_id, recent_budget)
-    if recent_text.strip():
-        recent_lines.append("## Recent conversation in this session")
-        recent_lines.append(recent_text)
-        citations.extend(recent_citations)
+    if not cold_query:
+        recent_text, recent_citations = await _recent_session_context(session_id, recent_budget)
+        if recent_text.strip():
+            header = "Recent:" if max_tokens < 200 else "## Recent conversation in this session"
+            recent_lines.append(header)
+            recent_lines.append(recent_text)
+            citations.extend(recent_citations)
 
     sections = [s for s in [identity_lines, relevant_lines, recent_lines] if s]
     context = "\n".join("\n".join(section) for section in sections).strip()

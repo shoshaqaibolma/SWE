@@ -58,6 +58,24 @@ For each, also pull out:
   Predicates should be snake_case verbs/states like "employer_of", "lives_in", "has_pet",
   "allergic_to", "owns", "married_to".
 
+CANONICAL KEY NAMES (use these exact snake_case keys when applicable):
+  Identity:        name, pronouns, age, birthday
+  Work:            employer, role, occupation, previous_employer, previous_role, company
+  Location:        lives_in, city, country, moved_from, moved_to
+  Health/diet:     diet, allergic_to, medical_condition
+  Relationships:   has_pet, family, spouse, partner, children
+  Style/comm:      communication_style, writing_style, email_style
+  Topical opinion: opinion_about_<topic_snake_case>   e.g. opinion_about_typescript
+
+When a user says "I'm a PM at Notion", emit BOTH:
+  {type: fact, key: role, value: PM}
+  {type: fact, key: employer, value: Notion}
+NOT a single combined key. Atomic facts only.
+
+When the user states a topical opinion ("TypeScript is fine for big projects"), use
+key=opinion_about_typescript. This makes opinions about the same topic deduplicate
+correctly across the conversation history.
+
 CRITICAL RULES:
 - Only extract things stated by the *user*, not the assistant or tool messages.
 - Capture implicit facts: "walking Biscuit this morning" → has_pet (Biscuit).

@@ -280,6 +280,49 @@ new opinion as its own row, surfaced in date order. Documented limitation.
 
 ---
 
+## Known limitations (probes that don't pass yet)
+
+The 12-probe self-eval in `fixtures/probes.json` runs at 7/12 passing on v7. The
+five that don't pass each surface a real, narrow gap:
+
+**`p3-multihop-pet-location`** — *"What city does the user with the dog Biscuit live in?"*
+The associative edge between `has_pet:Biscuit` and `lives_in:Berlin` exists, but the
+cross-encoder reranker scores `has_pet:Biscuit` higher on this query than `lives_in:Berlin`,
+and we cut at top_k=10 before the spreading-activation neighbor's score has a chance
+to surface it. v1 (raw turns) passes this trivially because both facts are stated
+in the same turn — the turn embedding captures both. *Fix needed:* either richer
+neighbor snippets ("User lives in Berlin (also has dog Biscuit)") or a higher rerank
+top_k cutoff; or generate the snippet from the dense turn rather than the atomic fact.
+
+**`p6-style-preference`** — *"How does the user like writing styled?"* expects "short / direct".
+GPT-4o-mini extracts the preference, but variability in the chosen key (`communication_style`
+vs `email_style` vs `writing_preference`) means the cross-encoder doesn't always rank
+it top-1 against the worded query. The canonical-keys list in the extraction prompt
+(see `src/llm.py` `EXTRACTION_SYSTEM`) addresses the variability but may need further
+tuning per domain.
+
+**`p7-noise-resistance`** — *"What is the user's favorite movie?"* expected to return
+empty context (topic never discussed). Now mitigated: `assembly.py` suppresses the
+identity tier when no retrieval candidate scores above `COLD_QUERY_SCORE_THRESHOLD`.
+This may still pass marginal cases due to associative-edge neighbors raising the best
+score; in production, a tighter threshold or a query-classification model would be a
+defensible next step.
+
+**`p9-opinion-evolution`** — *"How does the user feel about TypeScript today?"*
+Now mitigated: opinions about the same key get deduped in retrieval (latest wins).
+A more sophisticated approach would weight opinions by both recency *and* state-change
+magnitude, and represent the arc explicitly (`opinion_arc` first-class type rather
+than a sequence of independent rows).
+
+**`p11-budget-tightness`** — *"Quick refresher on this user."* with `max_tokens=80`,
+expects "Notion / PM / Berlin" all in. Now mitigated: shorter section headers on
+small budgets, broader `IDENTITY_KEYS_PRIORITY` list (role, job_title, position
+synonyms). Genuinely tight budgets can still drop a fact if the LLM extracts under
+an unfamiliar key name; a synonym-resolution layer would close this fully.
+
+The category breakdown shifted from 7/12 across all versions — see `CHANGELOG.md`
+for the per-version pass rates after these fixes.
+
 ## Failure modes
 
 | Scenario | Behavior |

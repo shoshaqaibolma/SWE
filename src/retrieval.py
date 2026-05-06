@@ -65,10 +65,45 @@ async def retrieve_candidates(
         if nbrs:
             fused = await _merge_neighbors(fused, nbrs, user_id)
 
+    # ---- Opinion-recency dedupe ----
+    # When the same user has multiple opinions about the same key (e.g. TypeScript:
+    # "love" → "annoying" → "fine for big projects"), the latest is the answer to
+    # "How does the user feel about X today?". Keep only the most recent active
+    # opinion per (key) to avoid the older opinions outranking it on raw similarity.
+    fused = _dedupe_opinions_keep_latest(fused)
+
     # ---- Cross-encoder rerank ----
     fused = rerank(query, fused, text_key="snippet", top_k=settings.recall_final_k)
 
     return fused
+
+
+def _dedupe_opinions_keep_latest(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """For type=opinion candidates, keep only the most-recently-updated row per key.
+
+    Non-opinion memories are passed through untouched. This is a deliberately
+    narrow rule — facts about the same key go through the SUPERSEDE path at write
+    time, so they never co-occur as active rows. Opinions don't supersede (they
+    evolve), so we resolve at query time.
+    """
+    latest_per_key: dict[str, dict[str, Any]] = {}
+    out: list[dict[str, Any]] = []
+    for c in candidates:
+        if (c.get("type") or "") != "opinion":
+            out.append(c)
+            continue
+        key = c.get("key") or ""
+        existing = latest_per_key.get(key)
+        if existing is None:
+            latest_per_key[key] = c
+            continue
+        # Keep the one with newer updated_at (or created_at as fallback).
+        c_ts = c.get("updated_at") or c.get("created_at")
+        e_ts = existing.get("updated_at") or existing.get("created_at")
+        if c_ts and e_ts and c_ts > e_ts:
+            latest_per_key[key] = c
+    out.extend(latest_per_key.values())
+    return out
 
 
 # ============================================================
