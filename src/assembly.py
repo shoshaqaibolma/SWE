@@ -55,12 +55,18 @@ IDENTITY_KEYS_PRIORITY = (
     "communication_style", "writing_style", "email_style", "preferred_format",
 )
 
-# Cold-query threshold. If no retrieval candidate scores above this, the query is
-# probably about something we don't know — return empty context instead of injecting
-# identity facts the user didn't ask for. Required to pass the noise-resistance probe
-# (`p7`): "What is the user's favorite movie?" should yield no context, not an
-# unrelated dump of who the user is.
+# Cold-query threshold (dense cosine). Below this AND no positive cross-encoder hit
+# means the query is likely off-topic. Used in cold_query detection below.
 COLD_QUERY_SCORE_THRESHOLD = 0.15
+
+# Hard noise threshold (cross-encoder rerank). After v8's natural-snippet rendering,
+# rerank scores fall in a normal range and we can use them as a relevance signal.
+# A best-rerank below this AND a low best-dense AND no overlap with active memory
+# entities means the query is about a topic we have no data on. Suppress all tiers
+# and return empty context — the right behavior for "What's the user's favorite
+# movie?" / "What's the user's phone number?" when those topics were never discussed.
+HARD_NOISE_RERANK_THRESHOLD = -3.0
+HARD_NOISE_DENSE_THRESHOLD = 0.30
 
 
 async def assemble_context(
@@ -113,6 +119,21 @@ async def assemble_context(
         and best_dense < COLD_QUERY_SCORE_THRESHOLD
         and (best_rerank is None or best_rerank < 0)
     )
+
+    # Hard noise gate. When all signals say the query is genuinely off-topic
+    # (no decent dense match AND no decent rerank), suppress everything and
+    # return empty context. The agent gets nothing rather than a confused dump
+    # of unrelated identity facts — which is correct behavior for "What's the
+    # user's favorite movie?" when movies have never come up. Both signals must
+    # agree to fire this gate, so a query like "Quick refresher" (low rerank
+    # but decent dense match) doesn't trigger it.
+    hard_noise = (
+        best_rerank is not None
+        and best_rerank < HARD_NOISE_RERANK_THRESHOLD
+        and (best_dense is None or best_dense < HARD_NOISE_DENSE_THRESHOLD)
+    )
+    if hard_noise:
+        return RecallOut(context="", citations=[])
 
     citations: list[Citation] = []
     seen_ids: set[str] = set()

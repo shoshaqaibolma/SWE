@@ -17,12 +17,31 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+import re
+
 from .associations import neighbors
 from .config import get_settings
 from .db import get_pool
 from .embeddings import embed
 from .reranker import rerank
 from .utils import render_snippet
+
+
+# Phrases that indicate the user is asking about historical state. When detected,
+# we expand retrieval to include superseded (active=false) memories alongside the
+# active set, with snippets rendered to make the time-direction explicit
+# ("The user previously worked at Stripe.") so they can't be confused with current.
+_HISTORICAL_INTENT_PATTERNS = (
+    r"\bused to\b", r"\bpreviously\b", r"\bbefore\b",
+    r"\bformer(?:ly)?\b", r"\bprior\b", r"\bold\b",
+    r"\bhistory\b", r"\bpast\b",
+    r"\bwas\b.*\bemploy", r"\bdid\b.*\bwork", r"\bbefore\b.*\bcurrent\b",
+)
+_HISTORICAL_RE = re.compile("|".join(_HISTORICAL_INTENT_PATTERNS), re.IGNORECASE)
+
+
+def _is_historical_query(query: str) -> bool:
+    return bool(_HISTORICAL_RE.search(query or ""))
 
 logger = logging.getLogger(__name__)
 
@@ -51,10 +70,12 @@ async def retrieve_candidates(
         # v1 path: rank turns, not memories.
         return await _retrieve_from_turns(query_emb, query, user_id, session_id, candidate_k)
 
+    historical = _is_historical_query(query)
+
     # ---- Memory-table retrieval ----
-    dense_hits = await _dense_search_memories(query_emb, user_id, candidate_k)
+    dense_hits = await _dense_search_memories(query_emb, user_id, candidate_k, include_inactive=historical)
     if settings.enable_hybrid_retrieval:
-        sparse_hits = await _sparse_search_memories(query, user_id, candidate_k)
+        sparse_hits = await _sparse_search_memories(query, user_id, candidate_k, include_inactive=historical)
         fused = _reciprocal_rank_fusion([dense_hits, sparse_hits])
     else:
         fused = dense_hits
@@ -111,19 +132,25 @@ def _dedupe_opinions_keep_latest(candidates: list[dict[str, Any]]) -> list[dict[
 # Stage implementations
 # ============================================================
 async def _dense_search_memories(
-    query_emb: list[float], user_id: str | None, k: int
+    query_emb: list[float], user_id: str | None, k: int, *, include_inactive: bool = False,
 ) -> list[dict[str, Any]]:
-    """Top-k by cosine similarity over the active memory embeddings."""
+    """Top-k by cosine similarity over the active memory embeddings.
+
+    When `include_inactive=True` (set on historical-intent queries), superseded
+    memories are returned alongside active ones so questions like "where did the
+    user used to work?" can surface Stripe even after Notion superseded it.
+    """
+    active_clause = "" if include_inactive else "AND active = true"
     pool = await get_pool()
     async with pool.acquire() as conn:
         if user_id:
             rows = await conn.fetch(
-                """
+                f"""
                 SELECT id AS memory_id, type, key, value, source_session, source_turn,
                        source_episode, created_at, updated_at, active, supersedes, confidence,
                        1 - (embedding <=> $1::vector) AS sim
                 FROM memories
-                WHERE user_id = $2 AND active = true
+                WHERE user_id = $2 {active_clause}
                 ORDER BY embedding <=> $1::vector
                 LIMIT $3
                 """,
@@ -131,12 +158,12 @@ async def _dense_search_memories(
             )
         else:
             rows = await conn.fetch(
-                """
+                f"""
                 SELECT id AS memory_id, type, key, value, source_session, source_turn,
                        source_episode, created_at, updated_at, active, supersedes, confidence,
                        1 - (embedding <=> $1::vector) AS sim
                 FROM memories
-                WHERE active = true
+                WHERE TRUE {active_clause}
                 ORDER BY embedding <=> $1::vector
                 LIMIT $2
                 """,
@@ -150,26 +177,51 @@ async def _dense_search_memories(
         # Preserve raw cosine for downstream cold-query detection in assembly.py.
         # The `score` field gets overwritten by RRF fusion; `dense_score` survives.
         d["dense_score"] = sim
-        d["snippet"] = render_snippet(d.get("type", "fact"), d.get("key", ""), d.get("value", ""))
+        d["snippet"] = _historical_aware_snippet(d)
         out.append(d)
     return out
 
 
+def _historical_aware_snippet(d: dict[str, Any]) -> str:
+    """Render a snippet, prefixing 'previously' on superseded (active=false) rows.
+
+    Without this, an inactive `employer:Stripe` row renders as "The user works at
+    Stripe.", indistinguishable from a current employer fact. Prefixing makes the
+    timeline explicit and lets historical-intent queries cleanly include both
+    current and past facts without confusion.
+    """
+    base = render_snippet(d.get("type", "fact"), d.get("key", ""), d.get("value", ""))
+    if not d.get("active", True):
+        # Light rewrite: "The user works at" → "The user previously worked at"
+        # Falls back to a prefix for unmatched patterns.
+        base_l = base.lower()
+        if " works at " in base_l:
+            base = base.replace(" works at ", " previously worked at ")
+        elif " lives in " in base_l:
+            base = base.replace(" lives in ", " previously lived in ")
+        elif " is allergic to " in base_l:
+            base = base.replace(" is allergic to ", " was previously allergic to ")
+        else:
+            base = "Previously: " + base
+    return base
+
+
 async def _sparse_search_memories(
-    query: str, user_id: str | None, k: int
+    query: str, user_id: str | None, k: int, *, include_inactive: bool = False,
 ) -> list[dict[str, Any]]:
     """BM25-ish ranking via Postgres FTS (ts_rank_cd is close enough)."""
+    active_clause = "" if include_inactive else "AND active = true"
     pool = await get_pool()
     async with pool.acquire() as conn:
         # plainto_tsquery is forgiving of arbitrary user input.
         if user_id:
             rows = await conn.fetch(
-                """
+                f"""
                 SELECT id AS memory_id, type, key, value, source_session, source_turn,
                        source_episode, created_at, updated_at, active, supersedes, confidence,
                        ts_rank_cd(tsv, plainto_tsquery('english', $1)) AS rank
                 FROM memories
-                WHERE user_id = $2 AND active = true
+                WHERE user_id = $2 {active_clause}
                   AND tsv @@ plainto_tsquery('english', $1)
                 ORDER BY rank DESC
                 LIMIT $3
@@ -178,12 +230,12 @@ async def _sparse_search_memories(
             )
         else:
             rows = await conn.fetch(
-                """
+                f"""
                 SELECT id AS memory_id, type, key, value, source_session, source_turn,
                        source_episode, created_at, updated_at, active, supersedes, confidence,
                        ts_rank_cd(tsv, plainto_tsquery('english', $1)) AS rank
                 FROM memories
-                WHERE active = true AND tsv @@ plainto_tsquery('english', $1)
+                WHERE TRUE {active_clause} AND tsv @@ plainto_tsquery('english', $1)
                 ORDER BY rank DESC
                 LIMIT $2
                 """,
@@ -193,7 +245,7 @@ async def _sparse_search_memories(
     for r in rows:
         d = dict(r)
         d["score"] = float(d.pop("rank") or 0.0)
-        d["snippet"] = render_snippet(d.get("type", "fact"), d.get("key", ""), d.get("value", ""))
+        d["snippet"] = _historical_aware_snippet(d)
         out.append(d)
     return out
 

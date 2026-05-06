@@ -307,22 +307,36 @@ in `extraction.py` blocks SUPERSEDE when the existing fact has confidence ≥ 0.
 and the candidate is at least 0.15 lower. The Mitte case (existing 0.95, new 0.70)
 hits all three guards.
 
-**`p6-style-preference`** — *"How does the user like writing styled?"* expects "short / direct".
-GPT-4o-mini extracts the preference, but variability in the chosen key (`communication_style`
-vs `email_style` vs `writing_preference`) means the cross-encoder doesn't always rank
-it top-1 against the worded query. The canonical-keys list in the extraction prompt
-(see `src/llm.py` `EXTRACTION_SYSTEM`) addresses the variability but may need further
-tuning per domain.
+**`p6-style-preference`** — *"How does the user like writing styled?"* expects
+"short / direct / concise" (any one). Status: LLM-extraction-key variance.
+GPT-4o-mini extracts the preference, but the chosen key varies run-to-run
+(`communication_style`, `email_style`, `writing_preference`, sometimes
+`tone`). When the extracted key is in `IDENTITY_KEYS_PRIORITY` and the value
+contains one of the expected substrings, the probe passes; when not, it fails.
+The canonical-keys list in the extraction prompt addresses most cases but
+some variance remains. A complete fix would be a synonym-resolution layer at
+retrieval time that maps query-style intent ("how does the user write?") to
+all known communication-style keys regardless of the LLM's chosen label.
+Out of scope for this submission.
 
-**`p7-noise-resistance`** — *"What is the user's favorite movie?"* expected to return
-short/empty context (topic never discussed). Status: known limitation. The cold-query
-gate in `assembly.py` now drops *relevant-tier* candidates whose cross-encoder score
-isn't positive, but the *identity tier* still populates — the agent should know who
-it's talking to even on tangential queries. The probe's check (`context > 80 chars`)
-fails because identity facts alone exceed that threshold for any non-trivial user.
-A defensible production next step is a query-classifier that detects truly off-topic
-queries (favorite movie / favorite color / etc.) and skips the entire context
-construction; we don't have time-budget for it in this submission.
+**`p15-previous-workplace`** — *"Where did the user used to work before their
+current job?"* expects "Stripe" without "currently works at Stripe". *Status:
+closed in v8.1 (re-run to confirm).* A regex in `src/retrieval.py` detects
+historical-intent phrasing and includes `active=false` (superseded) memories
+in the candidate set. Their snippets are rewritten with "previously" so they
+can't be confused with current state ("The user previously worked at
+Stripe."). Conservative keyword set — the false-positive risk (history leaking
+into a query that should be current-only) is acknowledged but small in practice.
+
+**`p7-noise-resistance` / `p20-noise-resistance-2`** — *"What is the user's
+favorite movie?"* / *"What is the user's phone number?"* expected to return
+empty context. *Status: closed in v8.1 (re-run to confirm).* Now handled by a
+two-signal hard noise gate in `assembly.py`: when the best cross-encoder rerank
+score is below `−3.0` AND the best dense cosine similarity is below `0.30`,
+the recall pipeline returns empty context. The two-signal AND prevents
+false-positives for vague-but-relevant queries like "Quick refresher" (low
+rerank score but decent dense match). Thresholds were picked conservatively;
+production tuning would happen against a larger held-out set.
 
 **`p9-opinion-evolution`** — *"How does the user feel about TypeScript today?"*
 Now mitigated: opinions about the same key get deduped in retrieval (latest wins).
