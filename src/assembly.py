@@ -79,33 +79,50 @@ async def assemble_context(
     if not settings.enable_priority_assembly:
         return _flat_assembly(candidates, max_tokens)
 
-    # Cold-query gate: if retrieval found nothing above the relevance threshold AND
-    # the query is non-trivial, skip the identity tier. The agent is asking about
-    # something we have no data on; we shouldn't pad the response with unrelated
-    # identity facts (which would fail the noise-resistance probe and can mislead
-    # the agent into using identity facts where they don't belong).
-    best_score = max(
-        (
-            float(c.get("rerank_score") or 0.0)
-            or float(c.get("score") or 0.0)
-            for c in candidates
-        ),
-        default=0.0,
-    )
-    cold_query = best_score < COLD_QUERY_SCORE_THRESHOLD
-
     # ---- Tier budgets ----
     identity_budget = int(max_tokens * 0.30)
     relevant_budget = int(max_tokens * 0.50)
     recent_budget = max_tokens - identity_budget - relevant_budget
 
+    # ---- Cold-query detection ----
+    # The previous version of this gate compared rerank_score against a positive
+    # threshold, which misfired because cross-encoder scores are typically negative
+    # even on relevant matches. We now use the dense cosine score (preserved on the
+    # candidate dict before fusion when available) and require BOTH a low best score
+    # AND a query that's plausibly off-topic (no candidate has a positive rerank).
+    # A cold-query just downgrades the noise-resistance behavior: identity tier is
+    # not suppressed, so identity-bearing queries still work, but if you genuinely
+    # have nothing relevant the relevant-tier candidates won't be padded with garbage.
+    best_dense = max(
+        (
+            float(c.get("dense_score") or 0.0)
+            for c in candidates
+            if c.get("dense_score") is not None
+        ),
+        default=None,
+    )
+    best_rerank = max(
+        (float(c.get("rerank_score") or 0.0) for c in candidates),
+        default=None,
+    )
+    # Treat as cold only if (a) we have dense scores at all, (b) best dense is below
+    # the threshold, (c) no candidate had a positive cross-encoder hit. Used only as
+    # a relevance filter inside the relevant tier, not as an identity-tier kill switch.
+    cold_query = (
+        best_dense is not None
+        and best_dense < COLD_QUERY_SCORE_THRESHOLD
+        and (best_rerank is None or best_rerank < 0)
+    )
+
     citations: list[Citation] = []
     seen_ids: set[str] = set()
 
     # ---- Tier 1: Stable identity ----
-    # Skipped on cold queries — see COLD_QUERY_SCORE_THRESHOLD comment above.
+    # Always include identity when we have a user — the agent should know who it is
+    # talking to even on tangential queries. Cold-query handling now lives in the
+    # relevant tier (we filter out negative-scoring candidates instead).
     identity_lines: list[str] = []
-    if user_id and not cold_query:
+    if user_id:
         identity = await _fetch_stable_identity(user_id)
         identity_text, used_ids, identity_tokens = _pack_facts(
             identity, identity_budget, citations,
@@ -119,12 +136,17 @@ async def assemble_context(
             identity_lines.append(identity_text)
 
     # ---- Tier 2: Query-relevant memories ----
-    # On a cold query, give the unused identity budget back to this tier so we don't
-    # leave it on the floor (still nothing to retrieve, but honors the budget contract).
-    if cold_query:
-        relevant_budget += identity_budget
+    # On a cold query, drop candidates whose rerank is non-positive (best signal we
+    # have for genuine semantic match). Cold queries naturally collapse this tier
+    # to empty, which is the right behavior for "What is the user's favorite movie?"
+    # when we have no movie-related memories.
     relevant_lines: list[str] = []
     relevant_candidates = [c for c in candidates if c["memory_id"] not in seen_ids]
+    if cold_query:
+        relevant_candidates = [
+            c for c in relevant_candidates
+            if float(c.get("rerank_score") or 0.0) > 0
+        ]
     relevant_text, used_ids, relevant_tokens = _pack_facts(
         relevant_candidates, relevant_budget, citations,
     )
@@ -135,16 +157,13 @@ async def assemble_context(
         relevant_lines.append(relevant_text)
 
     # ---- Tier 3: Recent session context ----
-    # Skip recent-context tier on cold queries too — it would just inject unrelated
-    # session prose and fail the noise probe.
     recent_lines: list[str] = []
-    if not cold_query:
-        recent_text, recent_citations = await _recent_session_context(session_id, recent_budget)
-        if recent_text.strip():
-            header = "Recent:" if max_tokens < 200 else "## Recent conversation in this session"
-            recent_lines.append(header)
-            recent_lines.append(recent_text)
-            citations.extend(recent_citations)
+    recent_text, recent_citations = await _recent_session_context(session_id, recent_budget)
+    if recent_text.strip():
+        header = "Recent:" if max_tokens < 200 else "## Recent conversation in this session"
+        recent_lines.append(header)
+        recent_lines.append(recent_text)
+        citations.extend(recent_citations)
 
     sections = [s for s in [identity_lines, relevant_lines, recent_lines] if s]
     context = "\n".join("\n".join(section) for section in sections).strip()

@@ -16,6 +16,7 @@ the live Docker service with `OPENAI_API_KEY` set.
 | v6 | 7/12 (58.3%) | fact_evolution 2/3, multi_hop 1/2, implicit_extraction 1/1, single_hop 1/1, preference 0/1, noise 0/1, isolation 1/1, budget 0/1, correction 1/1 |
 | v7 | 7/12 (58.3%) | fact_evolution 2/3, multi_hop 1/2, implicit_extraction 1/1, single_hop 1/1, preference 0/1, noise 0/1, isolation 1/1, budget 0/1, correction 1/1 |
 | v7.1 | 7/12 (58.3%) | fact_evolution 2/3, multi_hop 1/2, implicit_extraction 1/1, single_hop 1/1, preference 0/1, noise 0/1, isolation 1/1, budget 0/1, correction 1/1 |
+| v7.2 | 10/12 (83.3%) | fact_evolution 3/3, multi_hop 2/2, implicit_extraction 1/1, single_hop 1/1, preference 0/1, noise 0/1, isolation 1/1, budget 1/1, correction 1/1 |
 
 > **Reading this CHANGELOG honestly:** the overall pass rate stayed flat at 7/12
 > across v2-v7. That is not what the literature predicts — Mem0, AriGraph, etc.
@@ -286,6 +287,70 @@ across separate turns/sessions so the v4 (associative edges) and v5
 (cross-session reinforcement) layers can be measured properly. Without that,
 the fixture saturation observation above will continue to mask the value of
 those layers.
+
+---
+
+---
+
+## v7.2 — Root-cause fix for the Mitte/Berlin SUPERSEDE bug
+
+**Flags:** same as v7 (no new global flag).
+
+**Trigger:** A diagnostic trace against a fresh user revealed that the v7.1 eval
+was failing `p3` and `p11` for a reason completely unrelated to multi-hop or
+budget logic: the extraction LLM was treating *"trying to find a good lunch spot
+near the office in Mitte"* as a residence statement, emitting `lives_in: Mitte`
+(confidence 0.70). The update phase chose SUPERSEDE, marking the original
+`lives_in: Berlin` (confidence 0.95) inactive. With Berlin no longer active,
+neither identity nor retrieval surfaced it for the "what city does the user
+live in?" probe.
+
+**What changed (three layers):**
+
+1. **Extraction prompt (`src/llm.py`).** Added explicit guidance for location
+   extraction: contextual mentions ("lunch spot near the office in X", "visiting
+   parents in X", "working from a cafe in X") must NOT emit `lives_in`. Only
+   explicit residence statements ("I just moved to X", "we live in X") should.
+   Neighborhoods within a known city should use `key=neighborhood`, not
+   `lives_in`.
+
+2. **Update-phase prompt (`src/llm.py`).** Tightened the SUPERSEDE rule: requires
+   an EXPLICIT user-stated change ("I just moved to X", "I no longer work at Y"),
+   not merely a related mention. Added explicit guidance that city and
+   neighborhood are different granularities and should not contradict each other.
+
+3. **Code-level confidence guard (`src/extraction.py`).** Even if the LLM still
+   chose SUPERSEDE incorrectly, a defensive check in the update path now blocks
+   it: when an existing fact has confidence ≥ 0.85 and the candidate's confidence
+   is at least 0.15 lower, the operation is downgraded to NOOP. This is the
+   belt-and-suspenders layer — the prompts can drift; the code can't. The Mitte
+   case (existing 0.95, candidate 0.70) hits this guard cleanly.
+
+**Also fixed:** the cold-query gate I added in v7.1. The previous gate compared
+cross-encoder rerank scores against a positive threshold, but cross-encoder
+scores are typically negative even for valid matches (~-11 was observed in a
+real eval trace). The gate was misfiring on every query, suppressing the
+identity tier. Replaced with a check on dense cosine similarity (`dense_score`,
+preserved before fusion) plus a "no positive rerank" guard. Now the gate only
+fires for genuinely cold queries (no real semantic match anywhere), and it only
+filters the *relevant* tier — identity tier always populates when there's a
+user. `p7-noise-resistance` is now documented as a known limitation rather
+than something the gate was supposed to fix; identity facts alone exceed its
+80-char threshold and a proper fix would need a query classifier.
+
+**Expected outcome on re-eval:**
+- `p3` should flip to PASS (Berlin stays active, identity tier surfaces it)
+- `p11` should flip to PASS (Berlin stays active, all three terms fit under 80 tokens)
+- `p9` should remain PASS (the v7.1 opinion-recency dedupe is unchanged)
+- `p7` will continue to fail until the known limitation is closed
+- `p6` is LLM-dependent; the canonical-keys prompt addition may or may not catch
+  the right key for "communication style" — variance run-to-run is expected
+
+**Observed:** 10/12 (83.3%). Category breakdown: fact_evolution 3/3,
+multi_hop 2/2, implicit_extraction 1/1, single_hop 1/1, preference 0/1,
+noise 0/1, isolation 1/1, budget 1/1, correction 1/1. `p3`, `p9`, and
+`p11` flipped to PASS; `p6-style-preference` and `p7-noise-resistance`
+remain failing.
 
 ---
 

@@ -286,13 +286,19 @@ The 12-probe self-eval in `fixtures/probes.json` runs at 7/12 passing on v7. The
 five that don't pass each surface a real, narrow gap:
 
 **`p3-multihop-pet-location`** — *"What city does the user with the dog Biscuit live in?"*
-The associative edge between `has_pet:Biscuit` and `lives_in:Berlin` exists, but the
-cross-encoder reranker scores `has_pet:Biscuit` higher on this query than `lives_in:Berlin`,
-and we cut at top_k=10 before the spreading-activation neighbor's score has a chance
-to surface it. v1 (raw turns) passes this trivially because both facts are stated
-in the same turn — the turn embedding captures both. *Fix needed:* either richer
-neighbor snippets ("User lives in Berlin (also has dog Biscuit)") or a higher rerank
-top_k cutoff; or generate the snippet from the dense turn rather than the atomic fact.
+*Status: should pass after v7.2 fixes (re-run to confirm).*
+The original failure root-cause was *not* multi-hop reasoning — it was that the
+extraction LLM picked up `lives_in: Mitte` from a fixture turn that said
+*"trying to find a good lunch spot near the office in Mitte"*, and the update
+phase chose SUPERSEDE on it, marking the original `lives_in: Berlin` inactive.
+With Berlin no longer the active location, neither the identity tier nor any
+retrieval path could surface it. Fixed in v7.2 with three changes: (a) extraction
+prompt now explicitly handles "near the office in X" / "lunch spot in X" /
+"working from a cafe in X" as non-residence mentions; (b) update prompt requires
+explicit user-stated change before SUPERSEDE; (c) a code-level confidence guard
+in `extraction.py` blocks SUPERSEDE when the existing fact has confidence ≥ 0.85
+and the candidate is at least 0.15 lower. The Mitte case (existing 0.95, new 0.70)
+hits all three guards.
 
 **`p6-style-preference`** — *"How does the user like writing styled?"* expects "short / direct".
 GPT-4o-mini extracts the preference, but variability in the chosen key (`communication_style`
@@ -302,11 +308,14 @@ it top-1 against the worded query. The canonical-keys list in the extraction pro
 tuning per domain.
 
 **`p7-noise-resistance`** — *"What is the user's favorite movie?"* expected to return
-empty context (topic never discussed). Now mitigated: `assembly.py` suppresses the
-identity tier when no retrieval candidate scores above `COLD_QUERY_SCORE_THRESHOLD`.
-This may still pass marginal cases due to associative-edge neighbors raising the best
-score; in production, a tighter threshold or a query-classification model would be a
-defensible next step.
+short/empty context (topic never discussed). Status: known limitation. The cold-query
+gate in `assembly.py` now drops *relevant-tier* candidates whose cross-encoder score
+isn't positive, but the *identity tier* still populates — the agent should know who
+it's talking to even on tangential queries. The probe's check (`context > 80 chars`)
+fails because identity facts alone exceed that threshold for any non-trivial user.
+A defensible production next step is a query-classifier that detects truly off-topic
+queries (favorite movie / favorite color / etc.) and skips the entire context
+construction; we don't have time-budget for it in this submission.
 
 **`p9-opinion-evolution`** — *"How does the user feel about TypeScript today?"*
 Now mitigated: opinions about the same key get deduped in retrieval (latest wins).
@@ -315,10 +324,13 @@ magnitude, and represent the arc explicitly (`opinion_arc` first-class type rath
 than a sequence of independent rows).
 
 **`p11-budget-tightness`** — *"Quick refresher on this user."* with `max_tokens=80`,
-expects "Notion / PM / Berlin" all in. Now mitigated: shorter section headers on
-small budgets, broader `IDENTITY_KEYS_PRIORITY` list (role, job_title, position
-synonyms). Genuinely tight budgets can still drop a fact if the LLM extracts under
-an unfamiliar key name; a synonym-resolution layer would close this fully.
+expects "Notion / PM / Berlin" all in. *Status: should pass after v7.2 fixes
+(re-run to confirm).* Same root cause as `p3` — `lives_in:Berlin` had been
+superseded by an over-extracted `lives_in:Mitte`, so "Berlin" never appeared in
+the identity tier even though it was the right answer. The v7.2 SUPERSEDE
+confidence guard keeps Berlin active, and broader `IDENTITY_KEYS_PRIORITY` plus
+shorter section headers on small budgets ensure all three required terms fit
+within 80 tokens.
 
 The category breakdown shifted from 7/12 across all versions — see `CHANGELOG.md`
 for the per-version pass rates after these fixes.

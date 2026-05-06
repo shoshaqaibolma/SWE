@@ -144,7 +144,11 @@ async def _dense_search_memories(
     out = []
     for r in rows:
         d = dict(r)
-        d["score"] = float(d.pop("sim") or 0.0)
+        sim = float(d.pop("sim") or 0.0)
+        d["score"] = sim
+        # Preserve raw cosine for downstream cold-query detection in assembly.py.
+        # The `score` field gets overwritten by RRF fusion; `dense_score` survives.
+        d["dense_score"] = sim
         d["snippet"] = f"{d['key']}: {d['value']}"
         out.append(d)
     return out

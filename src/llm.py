@@ -76,6 +76,16 @@ When the user states a topical opinion ("TypeScript is fine for big projects"), 
 key=opinion_about_typescript. This makes opinions about the same topic deduplicate
 correctly across the conversation history.
 
+LOCATION EXTRACTION — be strict. Only emit `lives_in` when the user EXPLICITLY says
+or strongly implies they reside there. Mentions like:
+  - "lunch spot near the office in Mitte"          → DO NOT emit lives_in (Mitte is the office area)
+  - "visiting my parents in Munich next weekend"   → DO NOT emit lives_in
+  - "working from a cafe in Prenzlauer Berg today" → DO NOT emit lives_in
+  - "I just moved to Berlin"                       → emit lives_in: Berlin (explicit)
+  - "We live in San Francisco"                     → emit lives_in: San Francisco
+If the user mentions a specific neighborhood within their known city, emit it as
+key=neighborhood (not lives_in) — it's a refinement, not a replacement.
+
 CRITICAL RULES:
 - Only extract things stated by the *user*, not the assistant or tool messages.
 - Capture implicit facts: "walking Biscuit this morning" → has_pet (Biscuit).
@@ -190,12 +200,30 @@ You will receive:
 
 Choose ONE operation:
 - ADD: the candidate is new information not represented by any existing fact.
-- UPDATE: the candidate refines/augments an existing fact (more detail, narrower scope) without contradicting it. Provide target_memory_id.
-- SUPERSEDE: the candidate directly contradicts an existing active fact about the same attribute. Provide target_memory_id of the fact being replaced. The old fact will be marked inactive but kept for history.
-- NOOP: the candidate is already represented by an existing fact and adds no information.
+- UPDATE: the candidate refines/augments an existing fact without contradicting it.
+  Includes hierarchical refinement: city → neighborhood, country → city, role → specialty.
+  Provide target_memory_id.
+- SUPERSEDE: the candidate REPLACES an existing active fact because the user has
+  EXPLICITLY changed that fact (e.g. "I just moved to X", "I no longer work at Y",
+  "actually my name is Z"). The old fact stays in history but goes inactive.
+- NOOP: the candidate is already represented by an existing fact, OR the candidate
+  is weaker/less specific than an existing fact, OR the candidate's confidence is
+  notably lower than the existing fact's confidence (treat as not authoritative).
 
-Be conservative: when in doubt between ADD and UPDATE/SUPERSEDE, prefer ADD.
-Only choose SUPERSEDE when the same `key` is being replaced by an incompatible `value`."""
+STRICT RULES — read carefully:
+- Be conservative. Default to ADD when uncertain.
+- SUPERSEDE requires an EXPLICIT change statement from the user. Mere mention of a
+  related place/role/state does NOT supersede.
+- NEVER SUPERSEDE a high-confidence fact (>= 0.85) with a low-confidence one (< 0.80).
+  The user's earlier authoritative statement wins; emit NOOP instead.
+- For locations: city and neighborhood are different granularities. "Lives in Berlin"
+  and "office in Mitte" are NOT contradictory. If the existing fact is the city and
+  the new one is a neighborhood, choose UPDATE (refinement) only if the user said
+  they LIVE in that neighborhood. If they only mentioned passing through, working in,
+  or visiting, choose NOOP — don't update.
+- For employers: "I work at X" superseding "I work at Y" requires the user to be
+  describing the same role-axis, not e.g. mentioning a contractor relationship.
+"""
 
 UPDATE_SCHEMA: dict[str, Any] = {
     "type": "object",

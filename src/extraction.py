@@ -112,6 +112,32 @@ async def _store_facts(
 
         decision: UpdateDecision = await decide_update(cand, existing) if existing else UpdateDecision(operation="ADD")
 
+        # Defensive guard: never SUPERSEDE a high-confidence fact with a low-confidence
+        # candidate. The trace from the Mitte-vs-Berlin failure showed the LLM happily
+        # superseding lives_in:Berlin (conf 0.95) with lives_in:Mitte (conf 0.70)
+        # extracted from "lunch spot near the office in Mitte" — which is not a residence
+        # statement at all. A confidence gap > 0.15 in favor of the existing row reverts
+        # SUPERSEDE to NOOP, preserving the authoritative earlier fact.
+        if decision.operation == "SUPERSEDE" and decision.target_memory_id:
+            existing_target = next(
+                (m for m in existing if m["id"] == decision.target_memory_id),
+                None,
+            )
+            if existing_target is not None:
+                old_conf = float(existing_target.get("confidence") or 0.0)
+                new_conf = float(cand.confidence)
+                if old_conf >= 0.85 and new_conf < old_conf - 0.15:
+                    logger.info(
+                        "SUPERSEDE blocked: existing %s=%s (conf %.2f) outranks new "
+                        "%s=%s (conf %.2f). Reverting to NOOP.",
+                        existing_target["key"], existing_target["value"], old_conf,
+                        cand.key, cand.value, new_conf,
+                    )
+                    decision = UpdateDecision(
+                        operation="NOOP",
+                        reason=f"Confidence guard: {old_conf:.2f} vs {new_conf:.2f}",
+                    )
+
         if decision.operation == "NOOP":
             logger.debug("NOOP for candidate %s=%s: %s", cand.key, cand.value, decision.reason)
             continue
