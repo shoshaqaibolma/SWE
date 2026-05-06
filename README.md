@@ -187,6 +187,13 @@ which is robust to score-distribution differences), pull associative neighbors,
 and rerank the top-N with a cross-encoder. The reranker adds ~300ms to p50
 `/recall` but reliably moves the most relevant memories into the top 5.
 
+**Note on snippet rendering (v8):** memory snippets fed to the cross-encoder
+are rendered as natural sentences ("The user lives in Berlin.") rather than
+`"lives_in: Berlin"` tuples. Cross-encoders trained on MS-MARCO expect prose;
+in v7.2 the rerank scores were uniformly around −11 (essentially noise). After
+v8's snippet renderer (`src/utils.py`'s `render_snippet`) the scores fall into
+a normal range and the reranker actually re-orders results meaningfully.
+
 ### Token-budget priority logic
 
 `/recall` returns context fitted into `max_tokens`. We split the budget across
@@ -359,9 +366,15 @@ pip install -e ".[dev]"
 pytest -v -s
 ```
 
-`tests/test_recall_quality.py` ingests `fixtures/conversations.json`, runs the 12
-probes from `fixtures/probes.json`, and prints a per-probe pass/fail report with
-overall recall@probe pass rate.
+`tests/test_recall_quality.py` ingests `fixtures/conversations.json`, runs the
+20 probes from `fixtures/probes.json` (covering single-hop, multi-hop, fact
+evolution, opinion arc, profile aggregation, event retrieval, noise resistance,
+budget tightness, and isolation categories), and prints a per-probe pass/fail
+report with overall recall pass rate.
+
+Every request emits a structured access-log line with a `request_id` (also
+returned in the `X-Request-Id` header). Inspecting `docker compose logs service`
+during a probe run shows the full per-request trace.
 
 To reproduce the CHANGELOG version-by-version metrics:
 

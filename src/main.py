@@ -17,6 +17,8 @@ are already queryable via /recall and /users/{user_id}/memories. This is the
 from __future__ import annotations
 
 import logging
+import time
+import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
@@ -49,9 +51,13 @@ from .utils import new_id, turn_to_text, utc_now
 # ============================================================
 logging.basicConfig(
     level=get_settings().log_level,
-    format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+    format="%(asctime)s %(levelname)-7s [%(name)s] %(message)s",
 )
 logger = logging.getLogger(__name__)
+
+# Reduce noise from chatty third-party loggers without losing our own DEBUG signal.
+for noisy in ("httpx", "httpcore", "openai._base_client", "asyncpg.pool"):
+    logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
 # ============================================================
@@ -75,6 +81,39 @@ app = FastAPI(
     description="Memory service for AI agents — ingestion, extraction, recall.",
     lifespan=lifespan,
 )
+
+
+# ============================================================
+# Per-request structured logging middleware
+# ============================================================
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    """Attach a request_id and emit a structured access log line per request.
+
+    Each line shows method/path/status/duration and a short request_id so traces
+    can be correlated across the extraction LLM call, the embedding call, and the
+    DB queries within a single /turns or /recall.
+    """
+    request_id = uuid.uuid4().hex[:12]
+    request.state.request_id = request_id
+    start = time.monotonic()
+    try:
+        response = await call_next(request)
+        elapsed_ms = (time.monotonic() - start) * 1000
+        logger.info(
+            "request_id=%s method=%s path=%s status=%d duration_ms=%.1f",
+            request_id, request.method, request.url.path, response.status_code, elapsed_ms,
+        )
+        # Surface request_id back to the caller for client-side correlation.
+        response.headers["X-Request-Id"] = request_id
+        return response
+    except Exception as exc:
+        elapsed_ms = (time.monotonic() - start) * 1000
+        logger.exception(
+            "request_id=%s method=%s path=%s status=500 duration_ms=%.1f error=%s",
+            request_id, request.method, request.url.path, elapsed_ms, exc,
+        )
+        raise
 
 
 # ============================================================

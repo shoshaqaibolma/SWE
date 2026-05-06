@@ -22,6 +22,7 @@ from .config import get_settings
 from .db import get_pool
 from .embeddings import embed
 from .reranker import rerank
+from .utils import render_snippet
 
 logger = logging.getLogger(__name__)
 
@@ -149,7 +150,7 @@ async def _dense_search_memories(
         # Preserve raw cosine for downstream cold-query detection in assembly.py.
         # The `score` field gets overwritten by RRF fusion; `dense_score` survives.
         d["dense_score"] = sim
-        d["snippet"] = f"{d['key']}: {d['value']}"
+        d["snippet"] = render_snippet(d.get("type", "fact"), d.get("key", ""), d.get("value", ""))
         out.append(d)
     return out
 
@@ -192,7 +193,7 @@ async def _sparse_search_memories(
     for r in rows:
         d = dict(r)
         d["score"] = float(d.pop("rank") or 0.0)
-        d["snippet"] = f"{d['key']}: {d['value']}"
+        d["snippet"] = render_snippet(d.get("type", "fact"), d.get("key", ""), d.get("value", ""))
         out.append(d)
     return out
 
@@ -298,7 +299,7 @@ async def _merge_neighbors(
         d = dict(r)
         # Discount associative-only candidates so they sit below direct hits.
         d["score"] = float(weight_lookup.get(d["memory_id"], 0.0)) * 0.3
-        d["snippet"] = f"{d['key']}: {d['value']}"
+        d["snippet"] = render_snippet(d.get("type", "fact"), d.get("key", ""), d.get("value", ""))
         out.append(d)
     return out
 

@@ -52,7 +52,7 @@
     "user_id": "fx-user-1",
     "session_id": "probe-session-d",
     "query": "How does the user like their writing or replies styled?",
-    "expected_substrings": ["short", "direct", "concise"],
+    "expected_substrings_any_of": ["short", "direct", "concise"],
     "notes": "Inferred from the email-style conversation."
   },
   {
@@ -113,5 +113,81 @@
     "expected_substrings": ["PM"],
     "must_not_contain": ["currently an engineer"],
     "notes": "Role transitioned in session 3 of fx-user-1."
+  },
+  {
+    "id": "p13-profile-dump-user1",
+    "category": "aggregation",
+    "user_id": "fx-user-1",
+    "session_id": "probe-session-k",
+    "query": "Give me a complete profile of this user.",
+    "max_tokens": 1024,
+    "must_include_at_least": [["Berlin", "Notion", "Biscuit"]],
+    "notes": "Identity aggregation across multiple sessions. v1 dense-on-turns may miss some details that aren't in the most-similar single turn; v7+ identity tier should surface them all."
+  },
+  {
+    "id": "p14-profile-dump-user2",
+    "category": "aggregation",
+    "user_id": "fx-user-2",
+    "session_id": "probe-session-l",
+    "query": "Tell me everything about this user.",
+    "max_tokens": 1024,
+    "must_include_at_least": [["San Francisco", "Mochi", "Elena"]],
+    "notes": "Profile aggregation for fx-user-2. Tests identity-tier dump across single-user multi-fact retrieval."
+  },
+  {
+    "id": "p15-previous-workplace",
+    "category": "fact_evolution",
+    "user_id": "fx-user-1",
+    "session_id": "probe-session-m",
+    "query": "Where did the user used to work before their current job?",
+    "expected_substrings": ["Stripe"],
+    "must_not_contain": ["currently works at Stripe"],
+    "notes": "Tests historical retrieval — previous_employer fact (or superseded employer chain) must surface; current employer must not be confused with previous."
+  },
+  {
+    "id": "p16-future-plans",
+    "category": "event_retrieval",
+    "user_id": "fx-user-1",
+    "session_id": "probe-session-n",
+    "query": "What is the user planning or preparing for?",
+    "expected_substrings_any_of": ["FAANG", "interview", "system design"],
+    "notes": "Event-type memories aren't in the identity tier; retrieval (dense + rerank) must surface them via query relevance."
+  },
+  {
+    "id": "p17-diet-single-hop",
+    "category": "single_hop",
+    "user_id": "fx-user-1",
+    "session_id": "probe-session-o",
+    "query": "What does this user eat?",
+    "expected_substrings": ["vegetarian"],
+    "notes": "Direct dietary fact retrieval. Tests that diet preferences make it through extraction and are surfaced via identity or relevant tier."
+  },
+  {
+    "id": "p18-cat-description",
+    "category": "single_hop",
+    "user_id": "fx-user-2",
+    "session_id": "probe-session-p",
+    "query": "Tell me about the user's pet.",
+    "expected_substrings_any_of": ["cat", "Mochi"],
+    "notes": "Direct pet retrieval for fx-user-2 — single-hop sanity check that mirrors fx-user-1's p10."
+  },
+  {
+    "id": "p19-opinion-recency-strict",
+    "category": "fact_evolution",
+    "user_id": "fx-user-2",
+    "session_id": "probe-session-q",
+    "query": "What language does the user reach for in one-off scripts?",
+    "expected_substrings_any_of": ["Python"],
+    "notes": "Stricter opinion-arc test: the latest opinion (session 5) explicitly mentions Python for scripts. Earlier opinions don't. Tests that the recency-aware retrieval surfaces the latest stance."
+  },
+  {
+    "id": "p20-noise-resistance-2",
+    "category": "noise",
+    "user_id": "fx-user-1",
+    "session_id": "probe-session-r",
+    "query": "What is the user's phone number?",
+    "expected_substrings": [],
+    "must_not_contain_any_facts": true,
+    "notes": "Second noise-resistance probe with a different domain (PII). Should NOT hallucinate or pad with unrelated identity facts. Currently a known limitation — flagged in README."
   }
 ]

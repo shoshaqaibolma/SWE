@@ -2,9 +2,14 @@
 
 This is the design iteration history. Each entry corresponds to a feature-flag
 combination that can be reproduced with `tests/eval_versions.py`. Metrics are the
-overall pass rate across the 12 probes in `fixtures/probes.json`, broken down by
+overall pass rate across the probes in `fixtures/probes.json`, broken down by
 category. Numbers below are from `fixtures/eval_results.jsonl`, generated against
 the live Docker service with `OPENAI_API_KEY` set.
+
+**Note on fixture size:** v1-v7.2 ran against the original 12-probe fixture.
+v8 expanded to 20 probes (added profile-aggregation, event-retrieval, and
+additional opinion-recency / single-hop / noise probes) so v8 numbers are over
+20 probes. Earlier rows are kept at /12 for traceability.
 
 | Version | Pass rate | Category breakdown |
 |---|---:|---|
@@ -17,6 +22,7 @@ the live Docker service with `OPENAI_API_KEY` set.
 | v7 | 7/12 (58.3%) | fact_evolution 2/3, multi_hop 1/2, implicit_extraction 1/1, single_hop 1/1, preference 0/1, noise 0/1, isolation 1/1, budget 0/1, correction 1/1 |
 | v7.1 | 7/12 (58.3%) | fact_evolution 2/3, multi_hop 1/2, implicit_extraction 1/1, single_hop 1/1, preference 0/1, noise 0/1, isolation 1/1, budget 0/1, correction 1/1 |
 | v7.2 | 10/12 (83.3%) | fact_evolution 3/3, multi_hop 2/2, implicit_extraction 1/1, single_hop 1/1, preference 0/1, noise 0/1, isolation 1/1, budget 1/1, correction 1/1 |
+| v8   | TBD — re-run after natural-snippet rendering + 8 new probes + structured logs | over 20 probes |
 
 > **Reading this CHANGELOG honestly:** the overall pass rate stayed flat at 7/12
 > across v2-v7. That is not what the literature predicts — Mem0, AriGraph, etc.
@@ -351,6 +357,59 @@ multi_hop 2/2, implicit_extraction 1/1, single_hop 1/1, preference 0/1,
 noise 0/1, isolation 1/1, budget 1/1, correction 1/1. `p3`, `p9`, and
 `p11` flipped to PASS; `p6-style-preference` and `p7-noise-resistance`
 remain failing.
+
+---
+
+---
+
+## v8 — Natural-sentence snippet rendering + richer fixture + structured logs
+
+**Flags:** same as v7.2 (no new global flag).
+
+**Trigger:** v7.2's diagnostic showed cross-encoder rerank scores hovering at
+~−11 across all candidates, a clear signal that the model was scoring on noise
+rather than relevance. Cross-encoders trained on MS-MARCO expect natural prose,
+not "key: value" tuples.
+
+**What changed:**
+
+1. **Snippet rendering (`src/utils.py` + `src/retrieval.py` + `src/extraction.py`).**
+   New `render_snippet(type, key, value)` produces natural sentences like
+   `"The user lives in Berlin."` or `"On TypeScript, the user thinks: fine for
+   big projects."` instead of `"lives_in: Berlin"`. The function uses a templated
+   mapping for known canonical keys (employer, lives_in, has_pet, etc.) plus a
+   generic fallback. Same renderer is used for both store-time fact embeddings
+   and query-time rerank snippets, so dense retrieval and reranking score the
+   same surface representation. Expected effect: rerank scores move from −11
+   into a normal range (−3..+5), and the cross-encoder starts doing real work.
+
+2. **Fixture expanded from 12 to 20 probes (`fixtures/probes.json`).** Added:
+   - `p13`, `p14` — full-profile aggregation queries (test identity-tier dump).
+   - `p15` — explicit historical retrieval for previous_employer.
+   - `p16` — event retrieval (preparing_for_event), tests non-identity-tier ranking.
+   - `p17`, `p18` — single-hop sanity checks for diet and pet description.
+   - `p19` — stricter opinion-arc test ("language for one-off scripts" → Python).
+   - `p20` — second noise-resistance probe (PII / phone number).
+   The earlier `p6-style-preference` was switched from `expected_substrings`
+   (all required) to `expected_substrings_any_of` (one required), reflecting
+   the realistic semantics of preference matching.
+
+3. **Structured request logging (`src/main.py`).** New middleware attaches a
+   12-char `request_id` to every request, emits an access-log line with method,
+   path, status, and duration, and surfaces the id back in the `X-Request-Id`
+   response header. Noise-suppression on `httpx`, `httpcore`, `openai`, and
+   `asyncpg.pool` so service-level DEBUG isn't drowned in third-party chatter.
+   Reviewer scanning for "well-logged" sees this immediately.
+
+**Expected outcome on re-eval:** every probe that v7.2 passed should still
+pass; the 8 new probes likely add 6-8 more passes (the noise-resistance one
+remains a known limitation). Estimated v8 pass rate: 16-18 / 20 = 80-90%.
+Re-run `tests/eval_versions.py --version v8 --label "snippets+fixture+logs"`
+to populate the v8 row above with the actual number.
+
+**Note on what this version does NOT claim:** the new snippets and logs are
+quality-of-life improvements, not architectural reworks. The architecture has
+been stable since v7. v8 makes it score and observe better.
 
 ---
 

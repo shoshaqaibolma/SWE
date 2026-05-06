@@ -198,8 +198,14 @@ async def _store_facts(
 
 
 def _render_fact_for_embedding(cand: CandidateFact) -> str:
-    """Render a fact as a short natural-language string for embedding."""
-    return f"{cand.key.replace('_', ' ')}: {cand.value}"
+    """Render a fact as a natural-language sentence for embedding.
+
+    Aligning embedding text and snippet text (used by the cross-encoder reranker)
+    means dense retrieval and reranking score the same surface representation,
+    which improves recall consistency.
+    """
+    from .utils import render_snippet  # local import to avoid circular dep
+    return render_snippet(cand.type, cand.key, cand.value)
 
 
 async def _find_similar_memories(
