@@ -1,0 +1,53 @@
+﻿============================= test session starts =============================
+platform win32 -- Python 3.11.4, pytest-9.0.3, pluggy-1.6.0 -- C:\Users\Beka\AppData\Local\Programs\Python\Python311\python.exe
+cachedir: .pytest_cache
+rootdir: C:\Users\Beka\Downloads\SWE\memory-service
+configfile: pyproject.toml
+testpaths: tests
+plugins: anyio-4.12.0, langsmith-0.5.1, asyncio-1.3.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 16 items
+
+tests/test_concurrency.py::test_two_users_dont_bleed PASSED
+tests/test_contract.py::test_health PASSED
+tests/test_contract.py::test_post_turn_returns_id PASSED
+tests/test_contract.py::test_recall_immediately_after_turn PASSED
+tests/test_contract.py::test_memories_endpoint_shape PASSED
+tests/test_contract.py::test_search_endpoint_shape PASSED
+tests/test_contract.py::test_recall_cold_session_returns_200 PASSED
+tests/test_contract.py::test_delete_session_returns_204 PASSED
+tests/test_contract.py::test_delete_user_returns_204 PASSED
+tests/test_persistence.py::test_data_persists_within_session PASSED
+tests/test_recall_quality.py::test_recall_quality_probes 
+=== Recall quality report ===
+  passed: 16/20 (80.0%)
+  [PASS] p1-employment-current                    (fact_evolution)
+  [PASS] p2-employment-history-via-memories       (fact_evolution)
+  [PASS] p3-multihop-pet-location                 (multi_hop)
+  [PASS] p4-implicit-pet                          (implicit_extraction)
+  [PASS] p5-allergy                               (single_hop)
+  [FAIL] p6-style-preference                      (preference)
+  [FAIL] p7-noise-resistance                      (noise)
+  [PASS] p8-multihop-cross-user                   (multi_hop)
+  [PASS] p9-opinion-evolution                     (fact_evolution)
+  [PASS] p10-cross-session-isolation              (isolation)
+  [PASS] p11-budget-tightness                     (budget)
+  [PASS] p12-correction-handling                  (correction)
+  [PASS] p13-profile-dump-user1                   (aggregation)
+  [PASS] p14-profile-dump-user2                   (aggregation)
+  [FAIL] p15-previous-workplace                   (fact_evolution)
+  [PASS] p16-future-plans                         (event_retrieval)
+  [PASS] p17-diet-single-hop                      (single_hop)
+  [PASS] p18-cat-description                      (single_hop)
+  [PASS] p19-opinion-recency-strict               (fact_evolution)
+  [FAIL] p20-noise-resistance-2                   (noise)
+=============================
+
+PASSED
+tests/test_resilience.py::test_malformed_json_400 PASSED
+tests/test_resilience.py::test_missing_required_fields_422 PASSED
+tests/test_resilience.py::test_unicode_content_works PASSED
+tests/test_resilience.py::test_empty_messages_array_rejected PASSED
+tests/test_resilience.py::test_query_with_punctuation_only PASSED
+
+======================== 16 passed in 73.31s (0:01:13) ========================

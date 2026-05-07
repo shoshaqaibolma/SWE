@@ -1,0 +1,8 @@
+historical: ## Known facts about this user
+- employer: Notion
+- role: PM
+## Relevant from recent conversations
+- employer: Stripe
+- role: engineer
+noise length: 0
+refresher: 

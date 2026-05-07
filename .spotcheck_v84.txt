@@ -1,0 +1,10 @@
+refresher: Known about user:
+- has pet: Biscuit
+- lives in: Berlin
+- employer: Stripe
+profile: ## Known facts about this user
+- has pet: Biscuit
+- lives in: Berlin
+- employer: Stripe
+noise length: 0
+phone length: 0

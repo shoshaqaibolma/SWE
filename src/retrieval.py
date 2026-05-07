@@ -43,6 +43,32 @@ _HISTORICAL_RE = re.compile("|".join(_HISTORICAL_INTENT_PATTERNS), re.IGNORECASE
 def _is_historical_query(query: str) -> bool:
     return bool(_HISTORICAL_RE.search(query or ""))
 
+
+# Phrases that indicate the user wants a general dump of everything we know.
+# These deliberately bypass the noise gate — by definition, they're asking for
+# whatever facts are available, even if no specific one is a strong match.
+# Without this whitelist, queries like "Quick refresher on this user." were
+# returning empty because the cross-encoder doesn't strongly rank any specific
+# fact against a vague meta-query. Closes p11, p13, p14 regressions from v8.3.
+_REFRESHER_PATTERNS = (
+    r"\beverything\b",
+    r"\bprofile\b",
+    r"\brefresher\b",
+    r"\brefresh\b",
+    r"\bsummary\b",
+    r"\bsummari[sz]e\b",
+    r"\bremind me\b",
+    r"\btell me about\b",
+    r"\btell me everything\b",
+    r"\bwho is\b.*\buser\b",
+    r"\babout this user\b",
+)
+_REFRESHER_RE = re.compile("|".join(_REFRESHER_PATTERNS), re.IGNORECASE)
+
+
+def _is_refresher_query(query: str) -> bool:
+    return bool(_REFRESHER_RE.search(query or ""))
+
 logger = logging.getLogger(__name__)
 
 
@@ -97,7 +123,56 @@ async def retrieve_candidates(
     # ---- Cross-encoder rerank ----
     fused = rerank(query, fused, text_key="snippet", top_k=settings.recall_final_k)
 
+    # ---- Historical-injection guard ----
+    # On historical queries, the cross-encoder rerank can drop superseded memories
+    # below the top_k cut even though they're the right answer. To stop p15-style
+    # failures dead, we explicitly fetch the top-1 superseded memory by dense
+    # similarity and inject it into the result if no superseded row already
+    # survived the rerank. The injected snippet uses the "previously" prefix so
+    # the timeline is unambiguous to the agent.
+    if historical and user_id:
+        if not any(not c.get("active", True) for c in fused):
+            inject = await _top_superseded_for_query(query_emb, user_id)
+            if inject is not None:
+                fused = [inject] + list(fused)
+
     return fused
+
+
+async def _top_superseded_for_query(
+    query_emb: list[float], user_id: str
+) -> dict[str, Any] | None:
+    """Find the single most query-relevant superseded memory for this user.
+
+    Used as an explicit injection on historical queries so the right answer is
+    guaranteed to surface regardless of what the cross-encoder reranker thinks.
+    """
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            SELECT id AS memory_id, type, key, value, source_session, source_turn,
+                   source_episode, created_at, updated_at, active, supersedes, confidence,
+                   1 - (embedding <=> $1::vector) AS sim
+            FROM memories
+            WHERE user_id = $2 AND active = false
+            ORDER BY embedding <=> $1::vector
+            LIMIT 1
+            """,
+            query_emb, user_id,
+        )
+    if row is None:
+        return None
+    d = dict(row)
+    sim = float(d.pop("sim") or 0.0)
+    d["score"] = sim
+    d["dense_score"] = sim
+    # Give it a high pseudo-rerank so it survives any downstream cold-query filter
+    # in assembly. This is the contract: we deliberately bypass rerank for the
+    # injected historical answer.
+    d["rerank_score"] = 5.0
+    d["snippet"] = _historical_aware_snippet(d)
+    return d
 
 
 def _dedupe_opinions_keep_latest(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:

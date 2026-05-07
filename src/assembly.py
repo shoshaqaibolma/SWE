@@ -29,7 +29,7 @@ from typing import Any
 from .config import get_settings
 from .db import get_pool
 from .models import Citation, RecallOut
-from .retrieval import _is_historical_query
+from .retrieval import _is_historical_query, _is_refresher_query
 from .utils import count_tokens
 
 logger = logging.getLogger(__name__)
@@ -125,25 +125,43 @@ async def assemble_context(
 
     # Historical-intent queries are NEVER treated as noise — they should always
     # surface superseded memories that retrieval was already configured to find.
-    # The previous version dropped relevant-tier candidates with rerank<=0 even
-    # for historical queries, which made p15 "where did the user used to work?"
-    # fail because the Stripe memory's rerank could be slightly negative even
-    # though it's the right answer.
     historical_query = _is_historical_query(query)
 
-    # Hard noise gate (skipped for historical queries).
-    if not historical_query:
-        strong_noise = (
-            best_rerank is not None
-            and best_rerank < HARD_NOISE_RERANK_STRONG
-        )
-        weak_noise = (
-            best_rerank is not None
-            and best_rerank < HARD_NOISE_RERANK_WEAK
-            and (best_dense is None or best_dense < HARD_NOISE_DENSE_THRESHOLD)
-        )
-        if strong_noise or weak_noise:
-            return RecallOut(context="", citations=[])
+    # Refresher-intent queries ("give me a profile", "quick refresher", "tell me
+    # everything about this user") are also NEVER treated as noise. They're vague
+    # by design — no single fact directly answers them, so the cross-encoder
+    # gives nothing a positive score, but the right behavior is to dump identity
+    # and let the agent pick. Without this whitelist, p11/p13/p14 regressed in
+    # v8.3 because the count-based noise gate fired on them.
+    refresher_query = _is_refresher_query(query)
+
+    # Hard noise gate, count-based.
+    # Threshold-based gates (rerank < X AND dense < Y) are brittle: cross-encoder
+    # score distributions vary by snippet length and topic, and a single weakly
+    # matching identity memory can keep scores above any fixed threshold even
+    # when the query is genuinely off-topic. The cleaner signal is whether ANY
+    # candidate has a positive rerank score — a positive cross-encoder score is
+    # a binary "the model thinks this is relevant" judgment.
+    #
+    # Rule: if (a) the query has no historical intent, AND (b) zero candidates
+    # have a positive rerank score, AND (c) the best dense match is also weak
+    # (<0.45, raised from 0.30), then the query is about a topic we have no
+    # data on. Return empty.
+    #
+    # The dense threshold prevents false-positives on vague queries like
+    # "Quick refresher on this user" where the cross-encoder may not score
+    # any single fact above 0 but the embeddings still strongly cluster.
+    positive_rerank_count = sum(
+        1 for c in candidates
+        if float(c.get("rerank_score") or 0.0) > 0.0
+    )
+    if (
+        not historical_query
+        and not refresher_query
+        and positive_rerank_count == 0
+        and (best_dense is None or best_dense < 0.45)
+    ):
+        return RecallOut(context="", citations=[])
 
     citations: list[Citation] = []
     seen_ids: set[str] = set()
@@ -180,7 +198,7 @@ async def assemble_context(
     # p15 fails because the right answer gets filtered out.
     relevant_lines: list[str] = []
     relevant_candidates = [c for c in candidates if c["memory_id"] not in seen_ids]
-    if cold_query and not historical_query:
+    if cold_query and not historical_query and not refresher_query:
         relevant_candidates = [
             c for c in relevant_candidates
             if float(c.get("rerank_score") or 0.0) > 0
